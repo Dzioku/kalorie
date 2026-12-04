@@ -54,3 +54,9 @@ export function fromOpenFoodFacts(barcode, json) {
     carbs: num(n.carbohydrates_100g),
   };
 }
+
+// Potrawa: wartości na 100 g liczone z wagi gotowego dania (po gotowaniu może być inna niż suma składników).
+export function dishPer100(ingredients, weight) {
+  const sum = totals(ingredients);
+  return Object.fromEntries(NUTRIENTS.map(k => [k, Math.round(sum[k] / weight * 10000) / 100]));
+}
