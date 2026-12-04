@@ -13,10 +13,13 @@
 </head>
 <body>
 <header>
-  <button id="prevDay" aria-label="Poprzedni dzień">‹</button>
-  <button id="dayLabel"></button>
-  <button id="nextDay" aria-label="Następny dzień">›</button>
-  <button id="openSettings" aria-label="Ustawienia">⚙</button>
+  <div class="top">
+    <button id="prevDay" class="ghost" aria-label="Poprzedni tydzień">‹</button>
+    <button id="dayLabel" class="ghost"></button>
+    <button id="nextDay" class="ghost" aria-label="Następny tydzień">›</button>
+    <button id="openSettings" class="ghost" aria-label="Ustawienia">⚙</button>
+  </div>
+  <div id="week"></div>
 </header>
 <main>
   <section id="summary" class="card"></section>

@@ -23,29 +23,57 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const amountLabel = e => e.measure ? `${e.measure.qty} × ${esc(e.measure.name)} · ${e.grams} g` : `${e.grams} g`;
 
 // ---------- widok główny ----------
+function renderWeek() {
+  const start = new Date(current);
+  start.setDate(current.getDate() - (current.getDay() + 6) % 7); // poniedziałek
+  const todayKey = dayKey(new Date()), selected = dayKey(current);
+  $('#week').innerHTML = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(start);
+    d.setDate(start.getDate() + i);
+    const k = dayKey(d);
+    const cls = [k === selected && 'sel', k === todayKey && 'today'].filter(Boolean).join(' ');
+    return `<button data-day="${k}" class="${cls}"><span>${d.toLocaleDateString('pl-PL', { weekday: 'short' }).slice(0, 2)}</span>
+      <b>${d.getDate()}</b><i class="${(state.days[k] || []).length ? 'dot' : ''}"></i></button>`;
+  }).join('');
+}
+
+const macroLine = s => `B ${r(s.protein)} · T ${r(s.fat)} · W ${r(s.carbs)}`;
+
 function render() {
   const today = dayKey(new Date()) === dayKey(current);
-  $('#dayLabel').textContent = today ? 'Dzisiaj' : current.toLocaleDateString('pl-PL', { weekday: 'short', day: 'numeric', month: 'long' });
+  $('#dayLabel').textContent = today ? 'Dzisiaj' : current.toLocaleDateString('pl-PL', { weekday: 'long', day: 'numeric', month: 'long' });
+  renderWeek();
 
   const sum = totals(entries());
   const g = state.goals;
-  const bar = k => `<div class="bar"><i class="${sum[k] > g[k] ? 'over' : ''}" style="width:${g[k] ? Math.min(100, sum[k] / g[k] * 100) : 0}%"></i></div>`;
   const left = g.kcal - sum.kcal;
+  const C = 2 * Math.PI * 52;
+  const pct = g.kcal ? Math.min(1, sum.kcal / g.kcal) : 0;
+  const bar = k => `<div class="bar"><i class="${sum[k] > g[k] ? 'over' : ''}" style="width:${g[k] ? Math.min(100, sum[k] / g[k] * 100) : 0}%"></i></div>`;
   $('#summary').innerHTML = `
-    <div class="big">${r(sum.kcal)} <span class="muted">/ ${r(g.kcal)} kcal</span></div>
-    ${bar('kcal')}
-    <div class="muted">${left >= 0 ? `Zostało ${r(left)} kcal` : `Ponad cel o ${r(-left)} kcal`}</div>
-    <div class="macros">${[['protein', 'Białko'], ['fat', 'Tłuszcz'], ['carbs', 'Węgle']].map(([k, label]) =>
-      `<div><div class="muted">${label}</div><b>${r(sum[k])}</b> / ${r(g[k])} g${bar(k)}</div>`).join('')}</div>`;
+    <div class="ring-row">
+      <div class="stat"><b>${r(sum.kcal)}</b><span>Zjedzone</span></div>
+      <svg viewBox="0 0 120 120" class="ring" role="img" aria-label="${r(sum.kcal)} z ${r(g.kcal)} kcal">
+        <circle cx="60" cy="60" r="52" class="track"/>
+        <circle cx="60" cy="60" r="52" class="fill ${left < 0 ? 'over' : ''}" stroke-dasharray="${C * pct} ${C}" transform="rotate(-90 60 60)"/>
+        <text x="60" y="60" class="ring-num">${r(Math.abs(left))}</text>
+        <text x="60" y="80" class="ring-lbl">${left >= 0 ? 'kcal pozostało' : 'kcal ponad cel'}</text>
+      </svg>
+      <div class="stat"><b>${r(g.kcal)}</b><span>Cel</span></div>
+    </div>
+    <div class="macros">${[['protein', 'Białko'], ['fat', 'Tłuszcze'], ['carbs', 'Węglowodany']].map(([k, label]) =>
+      `<div><div class="mlabel">${label}</div>${bar(k)}<div class="muted">${r(sum[k])} / ${r(g[k])} g</div></div>`).join('')}</div>`;
 
   $('#meals').innerHTML = MEALS.map((meal, i) => {
     const list = entries().filter(e => e.meal === i);
-    return `<section class="card">
-      <div class="row"><div><h2>${meal}</h2><div class="muted">${r(totals(list).kcal)} kcal</div></div>
-      <button class="primary" data-add="${i}">+ Dodaj</button></div>
+    const t = totals(list);
+    return `<section class="card meal">
+      <div class="meal-head"><div><h2>${meal}</h2>
+        <div class="muted">${r(t.kcal)} kcal${list.length ? ` · ${macroLine(t)}` : ''}</div></div>
+        <button class="plus" data-add="${i}" aria-label="Dodaj do: ${meal}">+</button></div>
       ${list.map(e => `<button class="item" data-entry="${e.id}">
         <span>${esc(e.product.name)}<br><span class="muted">${amountLabel(e)}</span></span>
-        <span>${r(portion(e.product, e.grams).kcal)} kcal</span></button>`).join('')}
+        <span class="kcal">${r(portion(e.product, e.grams).kcal)} kcal</span></button>`).join('')}
     </section>`;
   }).join('');
 }
@@ -425,8 +453,12 @@ $('#meals').onclick = e => {
   }
 };
 const shift = days => { current.setDate(current.getDate() + days); render(); };
-$('#prevDay').onclick = () => shift(-1);
-$('#nextDay').onclick = () => shift(1);
+$('#prevDay').onclick = () => shift(-7);
+$('#nextDay').onclick = () => shift(7);
+$('#week').onclick = e => {
+  const b = e.target.closest('[data-day]');
+  if (b) { current = new Date(`${b.dataset.day}T12:00`); render(); }
+};
 $('#dayLabel').onclick = () => { current = new Date(); render(); };
 $('#openSettings').onclick = settings;
 
