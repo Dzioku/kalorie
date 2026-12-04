@@ -77,9 +77,10 @@ function renderWeek() {
 
 const TOTALS = [['kcal', 'Kcal', 'kcal'], ['protein', 'Białko', 'g'], ['fat', 'Tł.', 'g'], ['carbs', 'Węgl.', 'g']];
 
+const dayTitle = () => dayKey(new Date()) === dayKey(current) ? 'Dzisiaj' : current.toLocaleDateString('pl-PL', { weekday: 'long', day: 'numeric', month: 'long' });
+
 function render() {
-  const today = dayKey(new Date()) === dayKey(current);
-  $('#dayLabel').textContent = today ? 'Dzisiaj' : current.toLocaleDateString('pl-PL', { weekday: 'long', day: 'numeric', month: 'long' });
+  $('#dayLabel').textContent = dayTitle();
   renderWeek();
   renderInbox();
 
@@ -132,10 +133,14 @@ function removeEntry(id) {
 // ---------- okno dialogowe ----------
 let stopCamera = () => {};
 let back = null; // gdy ustawione, dolny przycisk wraca do potrawy zamiast zamykać okno
+// Okno na cały ekran; pierwszy <h2> treści trafia do zielonego nagłówka obok strzałki „wróć”.
 function open(html) {
   stopCamera();
   sheet.dataset.view = '';
-  sheet.innerHTML = html + `<div class="actions"><button type="button" data-close>${back ? 'Wróć do potrawy' : 'Zamknij'}</button></div>`;
+  sheet.innerHTML = `<div class="sheet-head"><button type="button" class="back" data-close aria-label="Wróć">‹</button><div class="sheet-title"></div></div>
+    <div class="sheet-body">${html}</div>`;
+  const h2 = sheet.querySelector('.sheet-body > h2:first-child');
+  if (h2) { sheet.querySelector('.sheet-title').innerHTML = h2.innerHTML; h2.remove(); }
   if (!sheet.open) sheet.showModal();
   sheet.scrollTop = 0;
 }
@@ -150,37 +155,112 @@ function itemButton(p) {
   return `<button class="item" data-id="${esc(p.id)}"><span>${esc(p.name)}${tags ? `<br><span class="muted">${esc(tags)}</span>` : ''}</span><span class="muted">${r(p.kcal)} kcal/100 g</span></button>`;
 }
 
+const BARCODE_ICON = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M3 7V4h3M18 4h3v3M21 17v3h-3M6 20H3v-3M7 8v8M10 8v8M13 8v8M16 8v8" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>';
+
+// Ostatnie wpisy z dziennika, bez powtórzeń produktu (dla jednego posiłku albo wszystkich).
+function recentEntries(meal) {
+  const seen = new Set(), out = [];
+  for (const day of Object.keys(state.days).sort().reverse()) {
+    for (const e of [...state.days[day]].reverse()) {
+      if ((meal !== undefined && e.meal !== meal) || seen.has(e.product.id)) continue;
+      seen.add(e.product.id);
+      out.push(e);
+      if (out.length >= 8) return out;
+    }
+  }
+  return out;
+}
+
+function lastUse(id) {
+  for (const day of Object.keys(state.days).sort().reverse()) {
+    const e = [...state.days[day]].reverse().find(x => x.product.id === id);
+    if (e) return e;
+  }
+  return null;
+}
+
 // Wybór produktu: do dziennika albo jako składnik potrawy. done(produkt) mówi, co dalej.
-function pickProduct(title, done, { buttons = '', exclude } = {}) {
-  open(`<h2>${esc(title)}</h2>
-    <div class="actions"><button class="primary" id="scan">Skanuj kod</button><button id="manual">Nowy produkt</button>${buttons}</div>
-    <label for="code">Kod kreskowy ręcznie</label>
-    <div class="row"><input id="code" inputmode="numeric" autocomplete="off"><button id="find">Szukaj</button></div>
-    <label for="q">Moje produkty i potrawy</label><input id="q" placeholder="Szukaj po nazwie" autocomplete="off">
-    <div id="results"></div>`);
+// quickMeal: posiłek, do którego ✓ przy „ostatnio używanych” dodaje od razu.
+function pickProduct(title, done, { subtitle = '', extra = '', exclude, quickMeal } = {}) {
+  open(`<h2>${esc(title)}${subtitle ? `<small>${esc(subtitle)}</small>` : ''}</h2>
+    <div class="search"><input id="q" type="search" placeholder="Szukaj albo wpisz kod kreskowy" autocomplete="off" enterkeyhint="search">
+      <button type="button" id="scan" class="icon" aria-label="Skanuj kod kreskowy">${BARCODE_ICON}</button></div>
+    <div class="chips filters" id="filters">${[['all', 'Wszystko'], ['products', 'Produkty'], ['dishes', 'Potrawy']].map(([f, label]) =>
+      `<button type="button" data-f="${f}" aria-pressed="${f === 'all'}">${label}</button>`).join('')}</div>
+    <div id="results"></div>
+    <div class="bottombar"><button type="button" id="manual"><i>+</i>Nowy produkt</button>${extra}</div>`);
+  let filter = 'all';
+  const added = {}; // id wpisu z „ostatnich” -> id dodanego właśnie wpisu
+  const recent = recentEntries(quickMeal).filter(e => e.product.id !== exclude);
+  const keep = p => p.id !== exclude && (filter === 'all' || (filter === 'dishes') === !!p.recipe);
+  const recentRow = e => `<div class="recent ${added[e.id] ? 'on' : ''}"><button type="button" class="item" data-recent="${esc(e.id)}">
+      <span><span class="muted">↺</span> ${esc(e.product.name)}<br><span class="muted">${amountLabel(e)}</span></span>
+      <span>${r(portion(e.product, e.grams).kcal)} kcal</span></button>
+      ${quickMeal !== undefined ? `<button type="button" class="tick" data-tick="${esc(e.id)}" aria-label="Dodaj od razu: ${esc(e.product.name)}">✓</button>` : ''}</div>`;
   const list = () => {
     const q = $('#q').value.trim().toLocaleLowerCase('pl');
-    const found = catalog().filter(p => p.id !== exclude && p.name.toLocaleLowerCase('pl').includes(q)).slice(0, 30);
-    $('#results').innerHTML = found.map(itemButton).join('') || '<p class="muted">Nic tu jeszcze nie ma.</p>';
+    const code = /^\d{8,14}$/.test(q);
+    let html = code ? `<button type="button" class="item" id="findCode"><span>Szukaj kodu ${esc(q)}</span><span>›</span></button>` : '';
+    if (!q) {
+      const rec = recent.filter(e => keep(findProduct(e.product.id) || e.product));
+      if (rec.length) html += `<p class="section">Ostatnio używane${quickMeal !== undefined ? ' w tym posiłku' : ''}:</p>${rec.map(recentRow).join('')}`;
+      html += '<p class="section">Moje produkty i potrawy:</p>';
+    }
+    const found = catalog().filter(p => keep(p) && p.name.toLocaleLowerCase('pl').includes(q)).slice(0, 40);
+    html += found.map(itemButton).join('') || (code ? '' : '<p class="muted">Nic nie znaleziono. Zeskanuj kod albo dodaj nowy produkt.</p>');
+    $('#results').innerHTML = html;
   };
   list();
   $('#q').oninput = list;
+  $('#q').onkeydown = e => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    if ($('#findCode')) $('#findCode').click(); else $('#q').blur();
+  };
+  $('#filters').onclick = e => {
+    const b = e.target.closest('[data-f]');
+    if (!b) return;
+    filter = b.dataset.f;
+    $('#filters').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b));
+    list();
+  };
   $('#results').onclick = e => {
+    const tick = e.target.closest('[data-tick]');
+    if (tick) {
+      // ✓ dodaje z tą samą ilością co ostatnio; drugie dotknięcie cofa
+      const src = recent.find(x => x.id === tick.dataset.tick);
+      const key = dayKey(current);
+      if (added[src.id]) {
+        state.days[key] = entries().filter(x => x.id !== added[src.id]);
+        delete added[src.id];
+      } else {
+        const p = findProduct(src.product.id) || src.product;
+        const next = { id: uid(), meal: quickMeal, grams: src.grams, measure: src.measure, product: snapshot(p) };
+        state.days[key] = [...entries(), next];
+        added[src.id] = next.id;
+      }
+      save();
+      render();
+      return list();
+    }
+    if (e.target.closest('#findCode')) return lookup(done, $('#q').value.trim());
+    const rec = e.target.closest('[data-recent]');
+    if (rec) {
+      const src = recent.find(x => x.id === rec.dataset.recent);
+      return done(findProduct(src.product.id) || src.product);
+    }
     const b = e.target.closest('[data-id]');
     if (b) done(findProduct(b.dataset.id));
   };
   $('#scan').onclick = () => scan(done);
   $('#manual').onclick = () => productForm(done, {});
-  $('#find').onclick = () => {
-    const code = $('#code').value.replace(/\D/g, '');
-    if (code) lookup(done, code);
-  };
 }
 
 function addMenu(meal) {
   const done = product => amountForm(meal, product);
   pickProduct(MEALS[meal], done, {
-    buttons: `<button id="newDish">${state.drafts.new ? 'Dokończ potrawę' : 'Nowa potrawa'}</button><button id="copy">Kopiuj posiłek</button>`,
+    subtitle: dayTitle(), quickMeal: meal,
+    extra: `<button type="button" id="newDish"><i>+</i>${state.drafts.new ? 'Dokończ potrawę' : 'Nowa potrawa'}</button><button type="button" id="copy"><i>+</i>Kopiuj posiłek</button>`,
   });
   $('#newDish').onclick = () => dishForm('new', done);
   $('#copy').onclick = () => copyMenu(meal);
@@ -217,7 +297,7 @@ function dishForm(key, done) {
   open(`<h2>${saved ? 'Edycja potrawy' : 'Nowa potrawa'}</h2>
     <form><label for="dname">Nazwa</label><input id="dname" value="${esc(draft.name)}">
     <label>Składniki (razem ${r(raw)} g)</label>
-    ${draft.ingredients.map((i, n) => `<button type="button" class="item" data-ing="${n}"><span>${esc(i.product.name)}<br><span class="muted">${i.grams} g</span></span><span>${r(portion(i.product, i.grams).kcal)} kcal</span></button>`).join('')}
+    ${draft.ingredients.map((i, n) => `<button type="button" class="item" data-ing="${n}"><span>${esc(i.product.name)}<br><span class="muted">${amountLabel(i)}</span></span><span>${r(portion(i.product, i.grams).kcal)} kcal</span></button>`).join('')}
     <div class="actions"><button type="button" id="addIng">+ Dodaj składnik</button></div>
     <div class="grid2"><div><label for="weight">Waga gotowej potrawy (g)</label><input id="weight" inputmode="decimal" placeholder="${r(raw)}" value="${esc(draft.weight)}"></div>
     <div><label for="servings">Liczba porcji</label><input id="servings" inputmode="decimal" placeholder="opcjonalnie" value="${esc(draft.servings)}"></div></div>
@@ -275,20 +355,15 @@ function dishForm(key, done) {
 
 function ingredientForm(key, done, product, index) {
   const draft = state.drafts[key];
-  open(`<h2>${esc(product.name)}</h2>
-    <form>${amountFields()}
-    <p class="error" id="err"></p>
-    <div class="actions"><button class="primary">${index === undefined ? 'Dodaj składnik' : 'Zapisz'}</button>
-    ${index === undefined ? '' : '<button type="button" class="danger" id="remove">Usuń składnik</button>'}</div></form>`);
-  const amount = bindAmount(product, draft.ingredients[index]);
   const finish = () => { save(); dishForm(key, done); };
-  if (index !== undefined) $('#remove').onclick = () => { draft.ingredients.splice(index, 1); finish(); };
-  sheet.querySelector('form').onsubmit = e => {
-    e.preventDefault();
-    if (!(amount().grams > 0)) return $('#err').textContent = 'Podaj ilość większą od zera.';
-    draft.ingredients[index ?? draft.ingredients.length] = { ...amount(), product: snapshot(product) };
+  const picker = amountPicker(product, draft.ingredients[index] || lastUse(product.id), amount => {
+    draft.ingredients[index ?? draft.ingredients.length] = { ...amount, product: snapshot(product) };
     finish();
-  };
+  });
+  open(`<h2>${esc(product.name)}<small>składnik potrawy</small></h2>${picker.html}<p class="error" id="err"></p>
+    ${index === undefined ? '' : '<div class="links"><button type="button" class="link danger" id="remove">Usuń składnik</button></div>'}`);
+  picker.bind();
+  if (index !== undefined) $('#remove').onclick = () => { draft.ingredients.splice(index, 1); finish(); };
 }
 
 // ---------- skaner i produkty ----------
@@ -383,52 +458,6 @@ function productForm(done, product, note = '') {
   };
 }
 
-// ---------- wybór ilości ----------
-const amountFields = () => `<label>Miara</label><div class="chips" id="units"></div>
-  <label for="qty" id="qtyLabel"></label><input id="qty" inputmode="decimal">
-  <div class="chips" id="quick"></div>
-  <p id="preview"></p>`;
-
-// Ożywia pola ilości; zwraca funkcję dającą { grams, measure? }.
-function bindAmount(product, previous) {
-  const list = measures(product);
-  const kept = previous?.measure && list.find(m => m.id === previous.measure.id && m.grams === previous.measure.grams);
-  let unit = kept || list.find(m => m.id === (previous ? 'g' : 'serving')) || list.at(-1);
-  $('#qty').value = kept ? previous.measure.qty : previous ? previous.grams : unit.id === 'g' ? 100 : 1;
-
-  const value = () => {
-    const qty = parseNumber($('#qty').value);
-    const grams = Math.round(qty * unit.grams * 10) / 10;
-    return { grams, measure: unit.id === 'g' ? undefined : { id: unit.id, name: unit.name, grams: unit.grams, qty } };
-  };
-  const preview = () => {
-    const { grams } = value();
-    const p = portion(product, grams || 0);
-    $('#preview').innerHTML = `<b>${r(p.kcal)} kcal</b> w ${grams || 0} g · B ${r(p.protein)} g · T ${r(p.fat)} g · W ${r(p.carbs)} g`;
-  };
-  const draw = () => {
-    $('#units').innerHTML = list.map(m => `<button type="button" data-unit="${m.id}" aria-pressed="${m === unit}">${esc(m.name)}${m.id === 'g' ? '' : `<span class="muted">${m.approx ? '≈ ' : ''}${m.grams} g</span>`}</button>`).join('');
-    $('#qtyLabel').textContent = unit.id === 'g' ? 'Ile gramów?' : `Ile razy: ${unit.name}?`;
-    $('#quick').innerHTML = (unit.id === 'g' ? [50, 100, 150, 200] : [0.5, 1, 2, 3]).map(n => `<button type="button" data-qty="${n}">${String(n).replace('.', ',')}</button>`).join('');
-    preview();
-  };
-  $('#units').onclick = e => {
-    const b = e.target.closest('[data-unit]');
-    if (!b) return;
-    const grams = value().grams;
-    unit = list.find(m => m.id === b.dataset.unit);
-    $('#qty').value = unit.id === 'g' ? grams || 100 : 1;
-    draw();
-  };
-  $('#quick').onclick = e => {
-    const b = e.target.closest('[data-qty]');
-    if (b) { $('#qty').value = b.dataset.qty; preview(); }
-  };
-  $('#qty').oninput = preview;
-  draw();
-  return value;
-}
-
 // Wysyła wpis do dziennika drugiej osoby; potrawa idzie z przepisem, żeby mogła ją potem dojeść.
 function sendMeal(entry) {
   const full = findProduct(entry.product.id);
@@ -438,22 +467,110 @@ function sendMeal(entry) {
   });
 }
 
+// ---------- wybór ilości (jak w Fitatu) ----------
+// Gotowe wiersze (dotknięcie = wybór) + własna ilość w miarach albo gramach. pick({ grams, measure? }).
+function amountPicker(product, previous, pick) {
+  const list = measures(product);
+  const gramsUnit = list.find(m => m.id === 'g');
+  const kcalOf = g => r(portion(product, g).kcal);
+  const quick = [];
+  const addQuick = (qty, unit) => {
+    if (unit && qty > 0 && !quick.some(q => q.unit.id === unit.id && q.qty === qty)) quick.push({ qty, unit });
+  };
+  const prevUnit = previous?.measure && list.find(m => m.id === previous.measure.id && m.grams === previous.measure.grams);
+  if (prevUnit) addQuick(previous.measure.qty, prevUnit);
+  else if (previous?.grams) addQuick(previous.grams, gramsUnit);
+  for (const id of ['serving', 'pack', 'own']) addQuick(1, list.find(m => m.id === id));
+  const startUnit = prevUnit || list.find(m => ['serving', 'pack', 'own'].includes(m.id)) || list.find(m => m.id === 'łyżka');
+  const units = list.filter(m => m.id !== 'g');
+
+  const html = `<div class="qrows">
+    ${quick.map((q, i) => `<button type="button" class="qrow" data-quick="${i}"><span class="ql">${fmt(q.qty)} × ${esc(q.unit.name)}</span>
+      <span class="qg">${fmt(q.qty * q.unit.grams)} g</span><span class="qk">${kcalOf(q.qty * q.unit.grams)} kcal</span><span class="go">›</span></button>`).join('')}
+    <div class="qrow edit"><input id="qty" inputmode="decimal" aria-label="Ilość">
+      <select id="unit" aria-label="Miara">${units.map(m => `<option value="${esc(m.id)}">× ${esc(m.name)}${m.approx ? ' ≈' : ''}</option>`).join('')}</select>
+      <span class="qg" id="ug"></span><span class="qk" id="uk"></span><button type="button" class="go" id="pickUnit" aria-label="Wybierz tę ilość">›</button></div>
+    <div class="qrow edit"><input id="grams" inputmode="decimal" aria-label="Gramy"><span class="ql">× g</span>
+      <span class="qg"></span><span class="qk" id="gk"></span><button type="button" class="go" id="pickGrams" aria-label="Wybierz tę ilość">›</button></div>
+  </div>${ringsHtml(product)}`;
+
+  function bind() {
+    $('#unit').value = startUnit.id;
+    $('#qty').value = prevUnit ? previous.measure.qty : 1;
+    $('#grams').value = previous && !prevUnit ? previous.grams : 100;
+    const unitValue = () => {
+      const unit = list.find(m => m.id === $('#unit').value);
+      return { unit, qty: parseNumber($('#qty').value) };
+    };
+    const update = () => {
+      const { unit, qty } = unitValue(), g = qty * unit.grams, gr = parseNumber($('#grams').value);
+      $('#ug').textContent = g > 0 ? `${fmt(g)} g` : '';
+      $('#uk').textContent = g > 0 ? `${kcalOf(g)} kcal` : '';
+      $('#gk').textContent = gr > 0 ? `${kcalOf(gr)} kcal` : '';
+    };
+    ['qty', 'unit', 'grams'].forEach(id => { $(`#${id}`).oninput = update; });
+    update();
+    const emit = (qty, unit) => {
+      const grams = Math.round(qty * unit.grams * 10) / 10;
+      if (!(grams > 0)) return void ($('#err').textContent = 'Podaj ilość większą od zera.');
+      pick({ grams, measure: unit.id === 'g' ? undefined : { id: unit.id, name: unit.name, grams: unit.grams, qty } });
+    };
+    sheet.querySelectorAll('[data-quick]').forEach(b => { b.onclick = () => emit(quick[b.dataset.quick].qty, quick[b.dataset.quick].unit); });
+    $('#pickUnit').onclick = () => { const { unit, qty } = unitValue(); emit(qty, unit); };
+    $('#pickGrams').onclick = () => emit(parseNumber($('#grams').value), gramsUnit);
+    $('#qty').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('#pickUnit').click(); } };
+    $('#grams').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('#pickGrams').click(); } };
+  }
+  return { html, bind };
+}
+
+// Kółka makro: wypełnienie = udział składnika w energii, jak w Fitatu.
+function ringsHtml(product) {
+  const per = product.dish && product.serving ? { label: '1 × porcja', g: product.serving } : { label: '100 g', g: 100 };
+  const p = portion(product, per.g);
+  const energy = p.protein * 4 + p.fat * 9 + p.carbs * 4 || 1;
+  const C = 2 * Math.PI * 17;
+  const ring = (k, label, factor) => `<div class="mring ${k}"><svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="17" class="track"/>
+    <circle cx="20" cy="20" r="17" class="arc" stroke-dasharray="${C * Math.min(1, p[k] * factor / energy)} ${C}" transform="rotate(-90 20 20)"/></svg>
+    <b>${fmt(p[k])}<br>g</b><span>${label}</span></div>`;
+  return `<p class="section">W ${per.label}:</p><div class="mrings"><div class="mring"><div class="kcbig">${r(p.kcal)}</div><span>Kalorie</span></div>
+    ${ring('protein', 'Białka', 4)}${ring('fat', 'Tłuszcze', 9)}${ring('carbs', 'Węglow.', 4)}</div>`;
+}
+
+const ingredientsHtml = dish => !dish.recipe ? '' : `<p class="section">Składniki (cała potrawa${dish.recipe.servings ? `, porcje: ${esc(dish.recipe.servings)}` : ''}):</p>
+  ${dish.recipe.ingredients.map(i => `<div class="ingrow"><span>${esc(i.product.name)}</span><span class="muted">${amountLabel(i)}</span></div>`).join('')}`;
+
 // opts.incoming: posiłek odebrany od drugiej osoby (podpowiada ilość, po dodaniu znika ze skrzynki)
 function amountForm(meal, product, entry, opts = {}) {
   const canSend = user && sync.configured;
-  open(`<h2>${esc(product.name)}</h2>
-    ${opts.incoming ? `<p class="muted">Od: ${esc(opts.incoming.fromName)}. Możesz zmienić ilość przed dodaniem.</p>` : ''}
-    <form>${amountFields()}
-    <label for="meal">Posiłek</label><select id="meal">${MEALS.map((m, i) => `<option value="${i}" ${i === meal ? 'selected' : ''}>${m}</option>`).join('')}</select>
+  const full = findProduct(product.id) || product;
+  const picker = amountPicker(product, entry || opts.incoming || lastUse(product.id), amount => {
+    // kopia produktu we wpisie: późniejsza edycja produktu nie zmienia historii
+    const next = { id: entry?.id || uid(), meal: Number($('#meal').value), ...amount, product: snapshot(product) };
+    const list = entries();
+    state.days[dayKey(current)] = entry ? list.map(x => x.id === entry.id ? next : x) : [...list, next];
+    if ($('#sendToo')?.checked) sendMeal(next).catch(() => alert('Nie udało się wysłać posiłku drugiej osobie. Spróbuj z wpisu w dzienniku.'));
+    if (opts.incoming) {
+      // potrawę zapamiętujemy, żeby dało się zalogować kolejną porcję
+      if (product.recipe && !findProduct(product.id)) upsertProduct({ ...product });
+      inbox = inbox.filter(m => m.id !== opts.incoming.id);
+      sync.deleteMeal(opts.incoming.id).catch(() => {});
+    }
+    commit();
+  });
+  open(`<h2>${esc(product.name)}${entry ? '<small>zmień ilość</small>' : ''}</h2>
+    ${opts.incoming ? `<p class="muted">Od: ${esc(opts.incoming.fromName)}. Wybierz, ile zjadłeś(-aś).</p>` : ''}
+    <div class="mealpick"><label for="meal">Posiłek</label><select id="meal">${MEALS.map((m, i) => `<option value="${i}" ${i === meal ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
     ${canSend && !entry && !opts.incoming ? '<label class="check"><input type="checkbox" id="sendToo"> Dodaj to samo drugiej osobie</label>' : ''}
-    <p class="error" id="err"></p>
-    <div class="actions"><button class="primary">${entry ? 'Zapisz' : 'Dodaj do dziennika'}</button>
-    ${canSend && entry ? '<button type="button" id="sendMeal">Wyślij drugiej osobie</button>' : ''}
-    <button type="button" id="edit">${product.recipe || findProduct(product.id)?.recipe ? 'Edytuj potrawę' : 'Popraw produkt'}</button>
-    ${user && findProduct(product.id) ? `<button type="button" id="share">${isShared(product.id) ? 'Przestań udostępniać' : 'Udostępnij'}</button>` : ''}
-    ${entry ? '<button type="button" class="danger" id="remove">Usuń wpis</button>' : ''}</div>
-    <p class="muted" id="shareStatus"></p></form>`);
-  const amount = bindAmount(product, entry || opts.incoming);
+    ${picker.html}<p class="error" id="err"></p>
+    ${ingredientsHtml(full)}
+    <div class="links">
+      <button type="button" class="link" id="edit">${full.recipe ? 'Edytuj potrawę' : 'Popraw produkt'}</button>
+      ${canSend && entry ? '<button type="button" class="link" id="sendMeal">Wyślij drugiej osobie</button>' : ''}
+      ${user && findProduct(product.id) ? `<button type="button" class="link" id="share">${isShared(product.id) ? 'Przestań udostępniać' : 'Udostępnij produkt'}</button>` : ''}
+      ${entry ? '<button type="button" class="link danger" id="remove">Usuń wpis</button>' : ''}
+    </div><p class="muted" id="shareStatus"></p>`);
+  picker.bind();
   if ($('#sendMeal')) $('#sendMeal').onclick = async () => {
     const b = $('#sendMeal'), status = $('#shareStatus');
     b.disabled = true;
@@ -482,7 +599,7 @@ function amountForm(meal, product, entry, opts = {}) {
         status.textContent = 'Udostępnione. Druga osoba zobaczy to na liście „Moje produkty i potrawy”.';
       }
       save();
-      b.textContent = isShared(saved.id) ? 'Przestań udostępniać' : 'Udostępnij';
+      b.textContent = isShared(saved.id) ? 'Przestań udostępniać' : 'Udostępnij produkt';
     } catch (err) {
       status.textContent = err?.code === 'permission-denied' ? 'Brak dostępu. Sprawdź reguły w Firebase.' : 'Nie udało się. Sprawdź internet.';
     }
@@ -496,22 +613,6 @@ function amountForm(meal, product, entry, opts = {}) {
   };
   if (entry) $('#remove').onclick = () => {
     state.days[dayKey(current)] = entries().filter(e => e.id !== entry.id);
-    commit();
-  };
-  sheet.querySelector('form').onsubmit = e => {
-    e.preventDefault();
-    if (!(amount().grams > 0)) return $('#err').textContent = 'Podaj ilość większą od zera.';
-    // kopia produktu we wpisie: późniejsza edycja produktu nie zmienia historii
-    const next = { id: entry?.id || uid(), meal: Number($('#meal').value), ...amount(), product: snapshot(product) };
-    const list = entries();
-    state.days[dayKey(current)] = entry ? list.map(x => x.id === entry.id ? next : x) : [...list, next];
-    if ($('#sendToo')?.checked) sendMeal(next).catch(() => alert('Nie udało się wysłać posiłku drugiej osobie. Spróbuj z wpisu w dzienniku.'));
-    if (opts.incoming) {
-      // potrawę zapamiętujemy, żeby dało się zalogować kolejną porcję
-      if (product.recipe && !findProduct(product.id)) upsertProduct({ ...product });
-      inbox = inbox.filter(m => m.id !== opts.incoming.id);
-      sync.deleteMeal(opts.incoming.id).catch(() => {});
-    }
     commit();
   };
 }
@@ -584,11 +685,11 @@ function bindAccount() {
 const refreshSettings = () => { if (sheet.open && sheet.dataset.view === 'settings') settings(); };
 
 function settings() {
-  open(`<h2>Cele dzienne</h2><form>
+  open(`<h2>Ustawienia</h2><h3>Cele dzienne</h3><form>
     <div class="grid2">${FIELDS.map(([k, label]) => `<div><label for="${k}">${label}</label><input id="${k}" inputmode="decimal" value="${state.goals[k]}"></div>`).join('')}</div>
     <div class="actions"><button class="primary">Zapisz cele</button></div></form>
-    <h2>Wspólne produkty i potrawy</h2>${accountSection()}
-    <h2>Kopia zapasowa</h2>
+    <h3>Wspólne produkty i potrawy</h3>${accountSection()}
+    <h3>Kopia zapasowa</h3>
     <div class="actions"><button id="export">Zapisz kopię</button><button id="import">Wczytaj kopię</button></div>
     <input type="file" id="file" accept="application/json,.json" hidden><p class="error" id="err"></p>`);
   sheet.dataset.view = 'settings';
