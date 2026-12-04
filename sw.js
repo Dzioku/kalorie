@@ -1,7 +1,7 @@
 // Najpierw sieć (żeby aktualizacje docierały), a bez zasięgu — z pamięci podręcznej.
 // Pliki aplikacji zawsze sprawdzamy na serwerze ('no-cache'), żeby nie mieszać starego i nowego kodu.
-const CACHE = 'kalorie-v2';
-const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'logic.js', 'manifest.webmanifest', 'icon.png'];
+const CACHE = 'kalorie-v3';
+const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'logic.js', 'sync.js', 'firebase-config.js', 'manifest.webmanifest', 'icon.png'];
 
 self.addEventListener('install', e => {
   self.skipWaiting();
@@ -17,7 +17,9 @@ self.addEventListener('activate', e => e.waitUntil(
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   const own = url.origin === location.origin;
-  const cdn = url.hostname === 'cdn.jsdelivr.net' || url.hostname === 'fastly.jsdelivr.net';
+  // skaner (jsdelivr) i biblioteka Firebase (gstatic) mają działać też bez zasięgu
+  const cdn = ['cdn.jsdelivr.net', 'fastly.jsdelivr.net'].includes(url.hostname)
+    || (url.hostname === 'www.gstatic.com' && url.pathname.startsWith('/firebasejs/'));
   if (e.request.method !== 'GET' || !(own || cdn)) return;
   const request = own ? fetch(url.href, { cache: 'no-cache', credentials: 'same-origin' }) : fetch(e.request);
   e.respondWith(

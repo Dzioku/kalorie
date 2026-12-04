@@ -1,9 +1,11 @@
 import { MEALS, NUTRIENTS, parseNumber, portion, totals, dayKey, fromOpenFoodFacts, dishPer100, measures } from './logic.js';
+import * as sync from './sync.js';
 
 const STORE = 'kalorie.v1';
 const SCANNER_URL = 'https://cdn.jsdelivr.net/npm/barcode-detector@3/ponyfill/+esm';
 
-const defaults = () => ({ goals: { kcal: 2200, protein: 140, fat: 70, carbs: 250 }, products: [], days: {}, drafts: {} });
+const defaults = () => ({ goals: { kcal: 2200, protein: 140, fat: 70, carbs: 250 }, products: [], days: {}, drafts: {}, shared: [], profile: { name: '' } });
+let user = null, syncError = '';
 let state = load();
 let current = new Date();
 
@@ -19,6 +21,39 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};
 const r = n => Math.round(n);
 const entries = () => state.days[dayKey(current)] || [];
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+// ---------- katalog: własne produkty + wspólne od drugiej osoby ----------
+const isShared = id => state.shared.some(p => p.id === id);
+function catalog() {
+  const own = new Set(state.products.map(p => p.id));
+  return [...state.products, ...state.shared.filter(p => !own.has(p.id))];
+}
+const findProduct = id => catalog().find(p => p.id === id);
+
+function pushShared(p) {
+  return sync.share({ ...p, sharedBy: state.profile.name || user.email, updatedAt: p.updatedAt || Date.now() });
+}
+
+function upsertProduct(p) {
+  p.updatedAt = Date.now();
+  const i = state.products.findIndex(x => x.id === p.id);
+  if (i < 0) state.products.unshift(p); else state.products[i] = p;
+  save();
+  // zmiana wspólnego produktu trafia też do drugiej osoby
+  if (user && isShared(p.id)) pushShared(p).catch(() => {});
+}
+
+function onShared(list, err) {
+  if (!list) { syncError = err?.code === 'permission-denied' ? 'Brak dostępu do wspólnej bazy. Sprawdź reguły w Firebase.' : 'Nie udało się pobrać wspólnych produktów.'; return; }
+  syncError = '';
+  state.shared = list;
+  // nowsza wersja ze wspólnych zastępuje własną kopię
+  for (const doc of list) {
+    const i = state.products.findIndex(p => p.id === doc.id);
+    if (i >= 0 && (doc.updatedAt || 0) > (state.products[i].updatedAt || 0)) state.products[i] = doc;
+  }
+  save();
+}
 
 const fmt = n => (Math.round(n * 10) / 10).toLocaleString('pl-PL');
 const amountLabel = e => e.measure ? `${fmt(e.measure.qty)}× ${esc(e.measure.name)} (${fmt(e.grams)} g)` : `${fmt(e.grams)} g`;
@@ -98,6 +133,7 @@ let stopCamera = () => {};
 let back = null; // gdy ustawione, dolny przycisk wraca do potrawy zamiast zamykać okno
 function open(html) {
   stopCamera();
+  sheet.dataset.view = '';
   sheet.innerHTML = html + `<div class="actions"><button type="button" data-close>${back ? 'Wróć do potrawy' : 'Zamknij'}</button></div>`;
   if (!sheet.open) sheet.showModal();
   sheet.scrollTop = 0;
@@ -108,7 +144,10 @@ sheet.addEventListener('click', e => {
   if (back) back(); else sheet.close();
 });
 
-const itemButton = p => `<button class="item" data-id="${esc(p.id)}"><span>${esc(p.name)}${p.recipe ? '<br><span class="muted">potrawa</span>' : ''}</span><span class="muted">${r(p.kcal)} kcal/100 g</span></button>`;
+function itemButton(p) {
+  const tags = [p.recipe && 'potrawa', isShared(p.id) && `wspólne${p.sharedBy ? ` · ${p.sharedBy}` : ''}`].filter(Boolean).join(' · ');
+  return `<button class="item" data-id="${esc(p.id)}"><span>${esc(p.name)}${tags ? `<br><span class="muted">${esc(tags)}</span>` : ''}</span><span class="muted">${r(p.kcal)} kcal/100 g</span></button>`;
+}
 
 // Wybór produktu: do dziennika albo jako składnik potrawy. done(produkt) mówi, co dalej.
 function pickProduct(title, done, { buttons = '', exclude } = {}) {
@@ -120,14 +159,14 @@ function pickProduct(title, done, { buttons = '', exclude } = {}) {
     <div id="results"></div>`);
   const list = () => {
     const q = $('#q').value.trim().toLocaleLowerCase('pl');
-    const found = state.products.filter(p => p.id !== exclude && p.name.toLocaleLowerCase('pl').includes(q)).slice(0, 30);
+    const found = catalog().filter(p => p.id !== exclude && p.name.toLocaleLowerCase('pl').includes(q)).slice(0, 30);
     $('#results').innerHTML = found.map(itemButton).join('') || '<p class="muted">Nic tu jeszcze nie ma.</p>';
   };
   list();
   $('#q').oninput = list;
   $('#results').onclick = e => {
     const b = e.target.closest('[data-id]');
-    if (b) done(state.products.find(p => p.id === b.dataset.id));
+    if (b) done(findProduct(b.dataset.id));
   };
   $('#scan').onclick = () => scan(done);
   $('#manual').onclick = () => productForm(done, {});
@@ -168,7 +207,7 @@ const snapshot = ({ recipe, ...product }) => product;
 // key: 'new' albo id edytowanej potrawy. Szkic zapisuje się, więc zamknięcie okna go nie gubi.
 function dishForm(key, done) {
   back = null;
-  const saved = state.products.find(p => p.id === key);
+  const saved = findProduct(key);
   const draft = state.drafts[key] ||= saved
     ? { name: saved.name, ingredients: structuredClone(saved.recipe.ingredients), weight: saved.recipe.weight ?? '', servings: saved.recipe.servings ?? '' }
     : { name: '', ingredients: [], weight: '', servings: '' };
@@ -206,9 +245,12 @@ function dishForm(key, done) {
     pickProduct('Składnik', product => ingredientForm(key, done, product), { exclude: key });
   };
   $('#drop').onclick = () => {
-    if (!confirm(saved ? 'Usunąć potrawę? Wpisy w dzienniku zostaną.' : 'Wyczyścić tę potrawę?')) return;
+    const shared = saved && isShared(key);
+    if (!confirm(saved ? `Usunąć potrawę?${shared ? ' Zniknie też ze wspólnych.' : ''} Wpisy w dzienniku zostaną.` : 'Wyczyścić tę potrawę?')) return;
+    if (shared && !user) return alert('Ta potrawa jest wspólna. Zaloguj się w ustawieniach, żeby ją usunąć.');
     delete state.drafts[key];
     if (saved) state.products = state.products.filter(p => p.id !== key);
+    if (shared) { state.shared = state.shared.filter(p => p.id !== key); sync.unshare(key).catch(() => {}); }
     commit();
   };
   sheet.querySelector('form').onsubmit = e => {
@@ -224,10 +266,8 @@ function dishForm(key, done) {
       dish: true, pack: Math.round(weight()),
       recipe: { ingredients: draft.ingredients, weight: draft.weight, servings: draft.servings },
     };
-    const i = state.products.findIndex(p => p.id === dish.id);
-    if (i < 0) state.products.unshift(dish); else state.products[i] = dish;
     delete state.drafts[key];
-    save();
+    upsertProduct(dish);
     done(dish);
   };
 }
@@ -286,7 +326,7 @@ async function fetchProduct(barcode) {
 }
 
 async function lookup(done, barcode) {
-  const own = state.products.find(p => p.barcode === barcode);
+  const own = catalog().find(p => p.barcode === barcode);
   // produkty zapisane przed dodaniem miar jednorazowo uzupełniamy z bazy
   if (own && own.pack !== undefined) return done(own);
   open(`<p>Szukam kodu ${esc(barcode)}…</p>`);
@@ -337,9 +377,7 @@ function productForm(done, product, note = '') {
     const mname = $('#mname').value.trim();
     if (mname && optional('mgrams')) next.measure = { name: mname, grams: optional('mgrams') };
     else if (mname || optional('mgrams')) return $('#err').textContent = 'Własna miara potrzebuje nazwy i wagi.';
-    const i = state.products.findIndex(p => p.id === next.id);
-    if (i < 0) state.products.unshift(next); else state.products[i] = next;
-    save();
+    upsertProduct(next);
     done(next);
   };
 }
@@ -396,11 +434,36 @@ function amountForm(meal, product, entry) {
     <label for="meal">Posiłek</label><select id="meal">${MEALS.map((m, i) => `<option value="${i}" ${i === meal ? 'selected' : ''}>${m}</option>`).join('')}</select>
     <p class="error" id="err"></p>
     <div class="actions"><button class="primary">${entry ? 'Zapisz' : 'Dodaj do dziennika'}</button>
-    <button type="button" id="edit">${product.recipe || state.products.find(p => p.id === product.id)?.recipe ? 'Edytuj potrawę' : 'Popraw produkt'}</button>
-    ${entry ? '<button type="button" class="danger" id="remove">Usuń wpis</button>' : ''}</div></form>`);
+    <button type="button" id="edit">${product.recipe || findProduct(product.id)?.recipe ? 'Edytuj potrawę' : 'Popraw produkt'}</button>
+    ${user && findProduct(product.id) ? `<button type="button" id="share">${isShared(product.id) ? 'Przestań udostępniać' : 'Udostępnij'}</button>` : ''}
+    ${entry ? '<button type="button" class="danger" id="remove">Usuń wpis</button>' : ''}</div>
+    <p class="muted" id="shareStatus"></p></form>`);
   const amount = bindAmount(product, entry);
+  if ($('#share')) $('#share').onclick = async () => {
+    const b = $('#share'), status = $('#shareStatus');
+    const saved = findProduct(product.id);
+    b.disabled = true;
+    try {
+      if (isShared(saved.id)) {
+        await sync.unshare(saved.id);
+        state.shared = state.shared.filter(p => p.id !== saved.id);
+        // druga osoba traci go z listy, więc zostawiamy sobie własną kopię
+        if (!state.products.some(p => p.id === saved.id)) upsertProduct({ ...saved });
+        status.textContent = 'Już nie jest udostępniane.';
+      } else {
+        await pushShared(saved);
+        state.shared = [...state.shared, saved];
+        status.textContent = 'Udostępnione. Druga osoba zobaczy to na liście „Moje produkty i potrawy”.';
+      }
+      save();
+      b.textContent = isShared(saved.id) ? 'Przestań udostępniać' : 'Udostępnij';
+    } catch (err) {
+      status.textContent = err?.code === 'permission-denied' ? 'Brak dostępu. Sprawdź reguły w Firebase.' : 'Nie udało się. Sprawdź internet.';
+    }
+    b.disabled = false;
+  };
   $('#edit').onclick = () => {
-    const saved = state.products.find(p => p.id === product.id) || product;
+    const saved = findProduct(product.id) || product;
     // po poprawce wracamy do tego samego wpisu, żeby nie dodać go drugi raz
     const done = next => amountForm(meal, next, entry);
     if (saved.recipe) dishForm(saved.id, done); else productForm(done, saved);
@@ -422,13 +485,57 @@ function amountForm(meal, product, entry) {
 
 function commit() { save(); sheet.close(); render(); }
 
+// ---------- konto do udostępniania ----------
+function accountSection() {
+  if (!sync.configured) return '<p class="muted">Udostępnianie nie jest jeszcze skonfigurowane.</p>';
+  const error = syncError ? `<p class="error">${esc(syncError)}</p>` : '';
+  if (!user) return `<form id="login">
+    <label for="email">E-mail</label><input id="email" type="email" autocomplete="username" required>
+    <label for="password">Hasło</label><input id="password" type="password" autocomplete="current-password" required>
+    <p class="error" id="loginErr"></p>${error}
+    <div class="actions"><button class="primary">Zaloguj</button></div></form>`;
+  return `<p>Zalogowano: ${esc(user.email)}</p>
+    <label for="pname">Twoje imię (widzi je druga osoba)</label>
+    <div class="row"><input id="pname" value="${esc(state.profile.name)}" autocomplete="off"><button type="button" id="saveName">Zapisz</button></div>
+    <p class="muted">Wspólnych pozycji: ${state.shared.length}. Twój identyfikator: <span style="user-select:all">${esc(user.uid)}</span></p>${error}
+    <div class="actions"><button type="button" id="logout">Wyloguj</button></div>`;
+}
+
+function bindAccount() {
+  if ($('#login')) $('#login').onsubmit = async e => {
+    e.preventDefault();
+    const err = $('#loginErr');
+    err.textContent = 'Loguję…';
+    try {
+      await sync.signIn($('#email').value.trim(), $('#password').value);
+    } catch (x) {
+      if (!err.isConnected) return;
+      err.textContent = x?.code === 'auth/network-request-failed' ? 'Brak internetu.'
+        : x?.code === 'auth/too-many-requests' ? 'Za dużo prób. Spróbuj za chwilę.'
+        : 'Zły e-mail lub hasło.';
+    }
+  };
+  if ($('#saveName')) $('#saveName').onclick = () => {
+    state.profile.name = $('#pname').value.trim();
+    save();
+    $('#saveName').textContent = 'Zapisano';
+  };
+  if ($('#logout')) $('#logout').onclick = () => sync.signOut();
+}
+
+// gdy zmieni się stan logowania przy otwartych ustawieniach, odśwież je
+const refreshSettings = () => { if (sheet.open && sheet.dataset.view === 'settings') settings(); };
+
 function settings() {
   open(`<h2>Cele dzienne</h2><form>
     <div class="grid2">${FIELDS.map(([k, label]) => `<div><label for="${k}">${label}</label><input id="${k}" inputmode="decimal" value="${state.goals[k]}"></div>`).join('')}</div>
     <div class="actions"><button class="primary">Zapisz cele</button></div></form>
+    <h2>Wspólne produkty i potrawy</h2>${accountSection()}
     <h2>Kopia zapasowa</h2>
     <div class="actions"><button id="export">Zapisz kopię</button><button id="import">Wczytaj kopię</button></div>
     <input type="file" id="file" accept="application/json,.json" hidden><p class="error" id="err"></p>`);
+  sheet.dataset.view = 'settings';
+  bindAccount();
   sheet.querySelector('form').onsubmit = e => {
     e.preventDefault();
     for (const k of NUTRIENTS) {
@@ -478,6 +585,11 @@ $('#week').onclick = e => {
 };
 $('#dayLabel').onclick = () => { current = new Date(); render(); };
 $('#openSettings').onclick = settings;
+
+sync.init(
+  u => { user = u; refreshSettings(); },
+  (list, err) => { onShared(list, err); refreshSettings(); },
+).catch(() => { syncError = 'Nie udało się uruchomić udostępniania (brak internetu?).'; });
 
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) {
