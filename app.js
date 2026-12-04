@@ -81,6 +81,7 @@ function render() {
   const today = dayKey(new Date()) === dayKey(current);
   $('#dayLabel').textContent = today ? 'Dzisiaj' : current.toLocaleDateString('pl-PL', { weekday: 'long', day: 'numeric', month: 'long' });
   renderWeek();
+  renderInbox();
 
   const sum = totals(entries());
   const g = state.goals;
@@ -428,17 +429,42 @@ function bindAmount(product, previous) {
   return value;
 }
 
-function amountForm(meal, product, entry) {
+// Wysyła wpis do dziennika drugiej osoby; potrawa idzie z przepisem, żeby mogła ją potem dojeść.
+function sendMeal(entry) {
+  const full = findProduct(entry.product.id);
+  return sync.sendMeal({
+    fromName: state.profile.name || user.email, day: dayKey(current), meal: entry.meal,
+    grams: entry.grams, measure: entry.measure, product: full?.recipe ? full : entry.product,
+  });
+}
+
+// opts.incoming: posiłek odebrany od drugiej osoby (podpowiada ilość, po dodaniu znika ze skrzynki)
+function amountForm(meal, product, entry, opts = {}) {
+  const canSend = user && sync.configured;
   open(`<h2>${esc(product.name)}</h2>
+    ${opts.incoming ? `<p class="muted">Od: ${esc(opts.incoming.fromName)}. Możesz zmienić ilość przed dodaniem.</p>` : ''}
     <form>${amountFields()}
     <label for="meal">Posiłek</label><select id="meal">${MEALS.map((m, i) => `<option value="${i}" ${i === meal ? 'selected' : ''}>${m}</option>`).join('')}</select>
+    ${canSend && !entry && !opts.incoming ? '<label class="check"><input type="checkbox" id="sendToo"> Dodaj to samo drugiej osobie</label>' : ''}
     <p class="error" id="err"></p>
     <div class="actions"><button class="primary">${entry ? 'Zapisz' : 'Dodaj do dziennika'}</button>
+    ${canSend && entry ? '<button type="button" id="sendMeal">Wyślij drugiej osobie</button>' : ''}
     <button type="button" id="edit">${product.recipe || findProduct(product.id)?.recipe ? 'Edytuj potrawę' : 'Popraw produkt'}</button>
     ${user && findProduct(product.id) ? `<button type="button" id="share">${isShared(product.id) ? 'Przestań udostępniać' : 'Udostępnij'}</button>` : ''}
     ${entry ? '<button type="button" class="danger" id="remove">Usuń wpis</button>' : ''}</div>
     <p class="muted" id="shareStatus"></p></form>`);
-  const amount = bindAmount(product, entry);
+  const amount = bindAmount(product, entry || opts.incoming);
+  if ($('#sendMeal')) $('#sendMeal').onclick = async () => {
+    const b = $('#sendMeal'), status = $('#shareStatus');
+    b.disabled = true;
+    try {
+      await sendMeal(entry);
+      status.textContent = 'Wysłane. Druga osoba zobaczy ten posiłek na górze swojego dziennika.';
+    } catch (err) {
+      status.textContent = err?.code === 'permission-denied' ? 'Brak dostępu. Sprawdź reguły w Firebase.' : 'Nie udało się. Sprawdź internet.';
+    }
+    b.disabled = false;
+  };
   if ($('#share')) $('#share').onclick = async () => {
     const b = $('#share'), status = $('#shareStatus');
     const saved = findProduct(product.id);
@@ -479,9 +505,40 @@ function amountForm(meal, product, entry) {
     const next = { id: entry?.id || uid(), meal: Number($('#meal').value), ...amount(), product: snapshot(product) };
     const list = entries();
     state.days[dayKey(current)] = entry ? list.map(x => x.id === entry.id ? next : x) : [...list, next];
+    if ($('#sendToo')?.checked) sendMeal(next).catch(() => alert('Nie udało się wysłać posiłku drugiej osobie. Spróbuj z wpisu w dzienniku.'));
+    if (opts.incoming) {
+      // potrawę zapamiętujemy, żeby dało się zalogować kolejną porcję
+      if (product.recipe && !findProduct(product.id)) upsertProduct({ ...product });
+      inbox = inbox.filter(m => m.id !== opts.incoming.id);
+      sync.deleteMeal(opts.incoming.id).catch(() => {});
+    }
     commit();
   };
 }
+
+// ---------- posiłki odebrane od drugiej osoby ----------
+let inbox = [];
+function renderInbox() {
+  $('#inbox').innerHTML = inbox.map(m => `<section class="inbox-card">
+    <div class="muted">Od: ${esc(m.fromName)} · ${MEALS[m.meal] || ''}, ${esc(new Date(`${m.day}T12:00`).toLocaleDateString('pl-PL', { day: 'numeric', month: 'long' }))}</div>
+    <div class="name">${esc(m.product.name)}</div>
+    <div class="muted">${amountLabel(m)} · ${r(portion(m.product, m.grams).kcal)} kcal</div>
+    <div class="actions"><button class="primary" data-accept="${esc(m.id)}">Dodaj do dziennika</button><button data-reject="${esc(m.id)}">Odrzuć</button></div>
+  </section>`).join('');
+}
+$('#inbox').onclick = e => {
+  const accept = e.target.closest('[data-accept]'), reject = e.target.closest('[data-reject]');
+  if (accept) {
+    const m = inbox.find(x => x.id === accept.dataset.accept);
+    current = new Date(`${m.day}T12:00`);
+    render();
+    amountForm(m.meal, m.product, null, { incoming: m });
+  } else if (reject && confirm('Odrzucić ten posiłek?')) {
+    inbox = inbox.filter(x => x.id !== reject.dataset.reject);
+    renderInbox();
+    sync.deleteMeal(reject.dataset.reject).catch(() => {});
+  }
+};
 
 function commit() { save(); sheet.close(); render(); }
 
@@ -587,8 +644,9 @@ $('#dayLabel').onclick = () => { current = new Date(); render(); };
 $('#openSettings').onclick = settings;
 
 sync.init(
-  u => { user = u; refreshSettings(); },
+  u => { user = u; if (!u) { inbox = []; renderInbox(); } refreshSettings(); },
   (list, err) => { onShared(list, err); refreshSettings(); },
+  list => { inbox = list; renderInbox(); },
 ).catch(() => { syncError = 'Nie udało się uruchomić udostępniania (brak internetu?).'; });
 
 navigator.storage?.persist?.();

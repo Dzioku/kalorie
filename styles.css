@@ -87,3 +87,10 @@ dialog h2 { margin-top:4px; }
 .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:0 10px; }
 video { width:100%; border-radius:14px; background:#000; aspect-ratio:3/4; object-fit:cover; }
 #preview b { font-size:18px; }
+
+/* ---------- posiłki od drugiej osoby i wysyłanie ---------- */
+.inbox-card { background:var(--head); border:2px solid var(--lime); border-radius:18px; margin:0 12px 10px; padding:12px 14px; }
+.inbox-card .name { font-size:17px; font-weight:700; margin:4px 0 2px; }
+.inbox-card .actions { margin-top:10px; }
+label.check { display:flex; align-items:center; gap:10px; font-size:15px; color:var(--text); margin-top:14px; }
+label.check input { width:22px; height:22px; min-height:0; accent-color:var(--ink); }
