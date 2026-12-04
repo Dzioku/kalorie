@@ -8,6 +8,8 @@
   :root { --bg:#161617; --head:#1e1e20; --card:#2a2a2d; --text:#f2f2f2; --muted:#9a9a9f; --line:#38383c; --ink:#c4ee9c; --over:#ff6b6b; }
 }
 * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+/* podwójne stuknięcie nie przybliża ekranu (przybliżanie dwoma palcami zostaje) */
+html { touch-action:manipulation; }
 body { margin:0; font-family:-apple-system, system-ui, sans-serif; background:var(--bg); color:var(--text); }
 
 /* 16px zapobiega automatycznemu przybliżaniu pól na iPhonie */
