@@ -138,7 +138,10 @@ button.link.danger { color:var(--over); }
 .chips button[aria-pressed="true"] { background:var(--lime); border-color:var(--lime); color:var(--on-lime); font-weight:700; }
 .chips button[aria-pressed="true"] .muted { color:var(--on-lime); }
 .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:0 10px; }
-video { width:100%; border-radius:14px; background:#000; aspect-ratio:3/4; object-fit:cover; }
+.scanbox { position:relative; border-radius:14px; overflow:hidden; background:#000; aspect-ratio:3/4; }
+video { display:block; width:100%; height:100%; object-fit:cover; }
+/* ramka mniej więcej tam, gdzie skaner szuka kodu (środkowy pas) */
+.aim { position:absolute; left:5%; right:5%; top:32%; bottom:32%; border:3px solid var(--lime); border-radius:12px; box-shadow:0 0 0 999px rgba(0,0,0,.35); pointer-events:none; }
 #preview b { font-size:18px; }
 
 /* ---------- posiłki od drugiej osoby i wysyłanie ---------- */

@@ -367,24 +367,63 @@ function ingredientForm(key, done, product, index) {
 }
 
 // ---------- skaner i produkty ----------
+// Czytnik kodów ładujemy zawczasu (z pamięci offline), żeby skaner otwierał się od razu.
+let detectorPromise = null;
+function getDetector() {
+  detectorPromise ||= import(SCANNER_URL).then(async ({ BarcodeDetector }) => {
+    const detector = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e'] });
+    const warm = document.createElement('canvas');
+    warm.width = warm.height = 16;
+    await detector.detect(warm).catch(() => {}); // pierwsze wywołanie ładuje moduł WASM
+    return detector;
+  }).catch(err => { detectorPromise = null; throw err; });
+  return detectorPromise;
+}
+
+// Kod jest czytelny, gdy jest duży i ostry, więc: wysoka rozdzielczość, ciągłe ostrzenie i lekkie
+// przybliżenie (telefon trzymany dalej łapie ostrość). Analizujemy tylko środkowy pas klatki
+// w pełnej rozdzielczości — to kilkanaście razy szybsze niż cała klatka — a co kilka klatek
+// próbujemy z lekkim obrotem, żeby przechylony kod też się łapał.
 async function scan(done) {
-  open(`<h2>Skaner</h2><video playsinline muted></video><p id="status" class="muted">Uruchamiam aparat…</p>`);
+  open(`<h2>Skaner</h2><div class="scanbox"><video playsinline muted></video><div class="aim"></div></div>
+    <p id="status" class="muted">Uruchamiam aparat…</p>`);
   const video = sheet.querySelector('video');
   const status = $('#status');
   let active = true, stream;
   stopCamera = () => { active = false; stream?.getTracks().forEach(t => t.stop()); };
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 } } });
+    const detectorReady = getDetector();
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } },
+    });
     if (!active) return stream.getTracks().forEach(t => t.stop());
+    const track = stream.getVideoTracks()[0];
+    try {
+      const caps = track.getCapabilities?.() || {};
+      const wanted = {};
+      if (caps.focusMode?.includes('continuous')) wanted.focusMode = 'continuous';
+      if (caps.zoom) wanted.zoom = Math.min(caps.zoom.max, Math.max(caps.zoom.min, 2));
+      if (Object.keys(wanted).length) await track.applyConstraints({ advanced: [wanted] });
+    } catch { /* aparat bez tych ustawień też zadziała */ }
     video.srcObject = stream;
     await video.play();
-    const { BarcodeDetector } = await import(SCANNER_URL);
-    const detector = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e'] });
-    status.textContent = 'Skieruj aparat na kod kreskowy.';
-    while (active) {
-      const [hit] = await detector.detect(video);
-      if (hit && active) return lookup(done, hit.rawValue);
-      await new Promise(next => setTimeout(next, 150));
+    const detector = await detectorReady;
+    status.textContent = 'Ustaw kod w ramce.';
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const ANGLES = [0, 0, -10, 0, 10]; // głównie prosto, czasem z lekkim obrotem
+    for (let n = 0; active; n++) {
+      if (video.readyState >= 2 && video.videoWidth) {
+        const vw = video.videoWidth, vh = video.videoHeight, side = Math.min(vw, vh);
+        canvas.width = side;
+        canvas.height = side * 0.5 | 0;
+        ctx.setTransform(1, 0, 0, 1, canvas.width / 2, canvas.height / 2);
+        ctx.rotate(-ANGLES[n % ANGLES.length] * Math.PI / 180);
+        ctx.drawImage(video, -vw / 2, -vh / 2);
+        const [hit] = await detector.detect(canvas);
+        if (hit && active) return lookup(done, hit.rawValue);
+      }
+      await new Promise(next => requestAnimationFrame(next));
     }
   } catch (err) {
     if (!active) return;
@@ -743,6 +782,9 @@ $('#week').onclick = e => {
 };
 $('#dayLabel').onclick = () => { current = new Date(); render(); };
 $('#openSettings').onclick = settings;
+
+// skaner przygotowujemy w tle chwilę po starcie
+setTimeout(() => getDetector().catch(() => {}), 1500);
 
 sync.init(
   u => { user = u; if (!u) { inbox = []; renderInbox(); } refreshSettings(); },
