@@ -1,4 +1,4 @@
-import { MEALS, NUTRIENTS, parseNumber, portion, totals, dayKey, fromOpenFoodFacts, dishPer100 } from './logic.js';
+import { MEALS, NUTRIENTS, parseNumber, portion, totals, dayKey, fromOpenFoodFacts, dishPer100, measures } from './logic.js';
 
 const STORE = 'kalorie.v1';
 const SCANNER_URL = 'https://cdn.jsdelivr.net/npm/barcode-detector@3/ponyfill/+esm';
@@ -19,6 +19,8 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};
 const r = n => Math.round(n);
 const entries = () => state.days[dayKey(current)] || [];
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+const amountLabel = e => e.measure ? `${e.measure.qty} × ${esc(e.measure.name)} · ${e.grams} g` : `${e.grams} g`;
 
 // ---------- widok główny ----------
 function render() {
@@ -42,7 +44,7 @@ function render() {
       <div class="row"><div><h2>${meal}</h2><div class="muted">${r(totals(list).kcal)} kcal</div></div>
       <button class="primary" data-add="${i}">+ Dodaj</button></div>
       ${list.map(e => `<button class="item" data-entry="${e.id}">
-        <span>${esc(e.product.name)}<br><span class="muted">${e.grams} g</span></span>
+        <span>${esc(e.product.name)}<br><span class="muted">${amountLabel(e)}</span></span>
         <span>${r(portion(e.product, e.grams).kcal)} kcal</span></button>`).join('')}
     </section>`;
   }).join('');
@@ -176,6 +178,7 @@ function dishForm(key, done) {
     const dish = {
       id: saved?.id || uid(), barcode: '', name, ...dishPer100(draft.ingredients, weight()),
       serving: servings ? Math.round(weight() / servings) : null,
+      dish: true, pack: Math.round(weight()),
       recipe: { ingredients: draft.ingredients, weight: draft.weight, servings: draft.servings },
     };
     const i = state.products.findIndex(p => p.id === dish.id);
@@ -189,18 +192,17 @@ function dishForm(key, done) {
 function ingredientForm(key, done, product, index) {
   const draft = state.drafts[key];
   open(`<h2>${esc(product.name)}</h2>
-    <form><label for="grams">Ile gramów?</label><input id="grams" inputmode="decimal" value="${draft.ingredients[index]?.grams ?? ''}">
+    <form>${amountFields()}
     <p class="error" id="err"></p>
     <div class="actions"><button class="primary">${index === undefined ? 'Dodaj składnik' : 'Zapisz'}</button>
     ${index === undefined ? '' : '<button type="button" class="danger" id="remove">Usuń składnik</button>'}</div></form>`);
-  $('#grams').focus();
+  const amount = bindAmount(product, draft.ingredients[index]);
   const finish = () => { save(); dishForm(key, done); };
   if (index !== undefined) $('#remove').onclick = () => { draft.ingredients.splice(index, 1); finish(); };
   sheet.querySelector('form').onsubmit = e => {
     e.preventDefault();
-    const grams = parseNumber($('#grams').value);
-    if (!(grams > 0)) return $('#err').textContent = 'Podaj gramaturę większą od zera.';
-    draft.ingredients[index ?? draft.ingredients.length] = { grams, product: snapshot(product) };
+    if (!(amount().grams > 0)) return $('#err').textContent = 'Podaj ilość większą od zera.';
+    draft.ingredients[index ?? draft.ingredients.length] = { ...amount(), product: snapshot(product) };
     finish();
   };
 }
@@ -233,19 +235,33 @@ async function scan(done) {
   }
 }
 
+async function fetchProduct(barcode) {
+  const fields = 'product_name,product_name_pl,brands,nutriments,serving_quantity,serving_size,quantity,product_quantity,product_quantity_unit';
+  const res = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(barcode)}.json?fields=${fields}`, { signal: AbortSignal.timeout(10000) });
+  if (!res.ok && res.status !== 404) throw new Error(`HTTP ${res.status}`);
+  return fromOpenFoodFacts(barcode, await res.json());
+}
+
 async function lookup(done, barcode) {
   const own = state.products.find(p => p.barcode === barcode);
-  if (own) return done(own);
+  // produkty zapisane przed dodaniem miar jednorazowo uzupełniamy z bazy
+  if (own && own.pack !== undefined) return done(own);
   open(`<p>Szukam kodu ${esc(barcode)}…</p>`);
   const marker = sheet.firstElementChild;
   let product = null, note = 'Nie ma tego produktu w bazie. Przepisz wartości z etykiety.';
   try {
-    const fields = 'product_name,product_name_pl,brands,nutriments';
-    const res = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(barcode)}.json?fields=${fields}`, { signal: AbortSignal.timeout(10000) });
-    if (!res.ok && res.status !== 404) throw new Error(`HTTP ${res.status}`);
-    product = fromOpenFoodFacts(barcode, await res.json());
+    product = await fetchProduct(barcode);
+    if (own) {
+      if (product) { Object.assign(own, { pack: product.pack, serving: product.serving }); save(); }
+      if (sheet.open && marker.isConnected) done(own);
+      return;
+    }
     if (product) note = 'Dane z Open Food Facts. Porównaj z etykietą przed zapisaniem.';
   } catch {
+    if (own) {
+      if (sheet.open && marker.isConnected) done(own);
+      return;
+    }
     note = 'Nie udało się połączyć z bazą. Możesz wpisać wartości ręcznie.';
   }
   // użytkownik mógł w międzyczasie zamknąć okno
@@ -260,6 +276,11 @@ function productForm(done, product, note = '') {
     <form><label for="name">Nazwa</label><input id="name" value="${esc(product.name)}" required>
     <p class="muted">Wartości na 100 g</p>
     <div class="grid2">${FIELDS.map(([k, label]) => `<div><label for="${k}">${label}</label><input id="${k}" inputmode="decimal" value="${product[k] ?? ''}" required></div>`).join('')}</div>
+    <p class="muted">Miary (opcjonalnie, w gramach)</p>
+    <div class="grid2"><div><label for="serving">1 porcja</label><input id="serving" inputmode="decimal" value="${product.serving ?? ''}"></div>
+    <div><label for="pack">1 opakowanie</label><input id="pack" inputmode="decimal" value="${product.pack ?? ''}"></div>
+    <div><label for="mname">Własna miara</label><input id="mname" placeholder="np. kromka" value="${esc(product.measure?.name)}"></div>
+    <div><label for="mgrams">ile waży</label><input id="mgrams" inputmode="decimal" value="${product.measure?.grams ?? ''}"></div></div>
     <p class="error" id="err"></p>
     <div class="actions"><button class="primary">Zapisz produkt</button></div></form>`);
   sheet.querySelector('form').onsubmit = e => {
@@ -268,6 +289,11 @@ function productForm(done, product, note = '') {
     for (const k of NUTRIENTS) next[k] = parseNumber($(`#${k}`).value);
     if (!next.name || NUTRIENTS.some(k => Number.isNaN(next[k]))) return $('#err').textContent = 'Uzupełnij nazwę i wszystkie liczby.';
     if (next.kcal > 900 || next.protein + next.fat + next.carbs > 100.5) return $('#err').textContent = 'Te wartości są niemożliwe na 100 g. Sprawdź etykietę.';
+    const optional = id => parseNumber($(`#${id}`).value) || null;
+    Object.assign(next, { serving: optional('serving'), pack: optional('pack') });
+    const mname = $('#mname').value.trim();
+    if (mname && optional('mgrams')) next.measure = { name: mname, grams: optional('mgrams') };
+    else if (mname || optional('mgrams')) return $('#err').textContent = 'Własna miara potrzebuje nazwy i wagi.';
     const i = state.products.findIndex(p => p.id === next.id);
     if (i < 0) state.products.unshift(next); else state.products[i] = next;
     save();
@@ -275,24 +301,61 @@ function productForm(done, product, note = '') {
   };
 }
 
+// ---------- wybór ilości ----------
+const amountFields = () => `<label>Miara</label><div class="chips" id="units"></div>
+  <label for="qty" id="qtyLabel"></label><input id="qty" inputmode="decimal">
+  <div class="chips" id="quick"></div>
+  <p id="preview"></p>`;
+
+// Ożywia pola ilości; zwraca funkcję dającą { grams, measure? }.
+function bindAmount(product, previous) {
+  const list = measures(product);
+  const kept = previous?.measure && list.find(m => m.id === previous.measure.id && m.grams === previous.measure.grams);
+  let unit = kept || list.find(m => m.id === (previous ? 'g' : 'serving')) || list.at(-1);
+  $('#qty').value = kept ? previous.measure.qty : previous ? previous.grams : unit.id === 'g' ? 100 : 1;
+
+  const value = () => {
+    const qty = parseNumber($('#qty').value);
+    const grams = Math.round(qty * unit.grams * 10) / 10;
+    return { grams, measure: unit.id === 'g' ? undefined : { id: unit.id, name: unit.name, grams: unit.grams, qty } };
+  };
+  const preview = () => {
+    const { grams } = value();
+    const p = portion(product, grams || 0);
+    $('#preview').innerHTML = `<b>${r(p.kcal)} kcal</b> w ${grams || 0} g · B ${r(p.protein)} g · T ${r(p.fat)} g · W ${r(p.carbs)} g`;
+  };
+  const draw = () => {
+    $('#units').innerHTML = list.map(m => `<button type="button" data-unit="${m.id}" aria-pressed="${m === unit}">${esc(m.name)}${m.id === 'g' ? '' : `<span class="muted">${m.approx ? '≈ ' : ''}${m.grams} g</span>`}</button>`).join('');
+    $('#qtyLabel').textContent = unit.id === 'g' ? 'Ile gramów?' : `Ile razy: ${unit.name}?`;
+    $('#quick').innerHTML = (unit.id === 'g' ? [50, 100, 150, 200] : [0.5, 1, 2, 3]).map(n => `<button type="button" data-qty="${n}">${String(n).replace('.', ',')}</button>`).join('');
+    preview();
+  };
+  $('#units').onclick = e => {
+    const b = e.target.closest('[data-unit]');
+    if (!b) return;
+    const grams = value().grams;
+    unit = list.find(m => m.id === b.dataset.unit);
+    $('#qty').value = unit.id === 'g' ? grams || 100 : 1;
+    draw();
+  };
+  $('#quick').onclick = e => {
+    const b = e.target.closest('[data-qty]');
+    if (b) { $('#qty').value = b.dataset.qty; preview(); }
+  };
+  $('#qty').oninput = preview;
+  draw();
+  return value;
+}
+
 function amountForm(meal, product, entry) {
   open(`<h2>${esc(product.name)}</h2>
-    <form><label for="grams">Ile gramów?</label><input id="grams" inputmode="decimal" value="${entry?.grams ?? ''}" required>
+    <form>${amountFields()}
     <label for="meal">Posiłek</label><select id="meal">${MEALS.map((m, i) => `<option value="${i}" ${i === meal ? 'selected' : ''}>${m}</option>`).join('')}</select>
-    ${product.serving ? `<div class="actions"><button type="button" id="serving">1 porcja (${product.serving} g)</button></div>` : ''}
-    <p id="preview"></p><p class="error" id="err"></p>
+    <p class="error" id="err"></p>
     <div class="actions"><button class="primary">${entry ? 'Zapisz' : 'Dodaj do dziennika'}</button>
     <button type="button" id="edit">${product.recipe || state.products.find(p => p.id === product.id)?.recipe ? 'Edytuj potrawę' : 'Popraw produkt'}</button>
     ${entry ? '<button type="button" class="danger" id="remove">Usuń wpis</button>' : ''}</div></form>`);
-  const grams = () => parseNumber($('#grams').value);
-  const preview = () => {
-    const p = portion(product, grams() || 0);
-    $('#preview').textContent = `${r(p.kcal)} kcal · B ${r(p.protein)} g · T ${r(p.fat)} g · W ${r(p.carbs)} g`;
-  };
-  preview();
-  $('#grams').oninput = preview;
-  $('#grams').focus();
-  if (product.serving) $('#serving').onclick = () => { $('#grams').value = product.serving; preview(); };
+  const amount = bindAmount(product, entry);
   $('#edit').onclick = () => {
     const saved = state.products.find(p => p.id === product.id) || product;
     // po poprawce wracamy do tego samego wpisu, żeby nie dodać go drugi raz
@@ -305,9 +368,9 @@ function amountForm(meal, product, entry) {
   };
   sheet.querySelector('form').onsubmit = e => {
     e.preventDefault();
-    if (!(grams() > 0)) return $('#err').textContent = 'Podaj gramaturę większą od zera.';
+    if (!(amount().grams > 0)) return $('#err').textContent = 'Podaj ilość większą od zera.';
     // kopia produktu we wpisie: późniejsza edycja produktu nie zmienia historii
-    const next = { id: entry?.id || uid(), meal: Number($('#meal').value), grams: grams(), product: snapshot(product) };
+    const next = { id: entry?.id || uid(), meal: Number($('#meal').value), ...amount(), product: snapshot(product) };
     const list = entries();
     state.days[dayKey(current)] = entry ? list.map(x => x.id === entry.id ? next : x) : [...list, next];
     commit();
