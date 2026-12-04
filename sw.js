@@ -1,6 +1,6 @@
 // Najpierw sieć (żeby aktualizacje docierały), a bez zasięgu — z pamięci podręcznej.
 // Pliki aplikacji zawsze sprawdzamy na serwerze ('no-cache'), żeby nie mieszać starego i nowego kodu.
-const CACHE = 'kalorie-v6';
+const CACHE = 'kalorie-v7';
 const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'logic.js', 'sync.js', 'firebase-config.js', 'manifest.webmanifest', 'icon.png'];
 
 self.addEventListener('install', e => {

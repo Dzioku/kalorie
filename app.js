@@ -34,14 +34,30 @@ function pushShared(p) {
   return sync.share({ ...p, sharedBy: state.profile.name || user.email, updatedAt: p.updatedAt || Date.now() });
 }
 
-function upsertProduct(p) {
+// share: nowy produkt z kodem kreskowym od razu trafia do wspólnej bazy (gdy jesteś zalogowany)
+function upsertProduct(p, { share = false } = {}) {
   p.updatedAt = Date.now();
   const i = state.products.findIndex(x => x.id === p.id);
   if (i < 0) state.products.unshift(p); else state.products[i] = p;
   save();
+  if (!user) return;
   // zmiana wspólnego produktu trafia też do drugiej osoby
-  if (user && isShared(p.id)) pushShared(p).catch(() => {});
+  if (isShared(p.id)) pushShared(p).catch(() => {});
+  else if (share && p.barcode) {
+    state.shared = [...state.shared, p];
+    save();
+    pushShared(p).catch(() => {});
+  }
 }
+
+// Zwraca opis problemu z wartościami na 100 g albo '' gdy są w porządku.
+function nutritionProblem(p) {
+  if (NUTRIENTS.some(k => typeof p[k] !== 'number' || Number.isNaN(p[k]))) return 'Uzupełnij wszystkie liczby.';
+  if (p.kcal > 900 || p.protein + p.fat + p.carbs > 100.5) return 'Te wartości są niemożliwe na 100 g. Sprawdź etykietę.';
+  return '';
+}
+
+let noteFor = null; // jednorazowa informacja dla ekranu ilości, np. że produkt zapisał się sam
 
 function onShared(list, err) {
   if (!list) { syncError = err?.code === 'permission-denied' ? 'Brak dostępu do wspólnej bazy. Sprawdź reguły w Firebase.' : 'Nie udało się pobrać wspólnych produktów.'; return; }
@@ -354,6 +370,7 @@ function dishForm(key, done) {
 }
 
 function ingredientForm(key, done, product, index) {
+  noteFor = null;
   const draft = state.drafts[key];
   const finish = () => { save(); dishForm(key, done); };
   const picker = amountPicker(product, draft.ingredients[index] || lastUse(product.id), amount => {
@@ -454,7 +471,15 @@ async function lookup(done, barcode) {
       if (sheet.open && marker.isConnected) done(own);
       return;
     }
-    if (product) note = 'Dane z Open Food Facts. Porównaj z etykietą przed zapisaniem.';
+    if (product && !nutritionProblem(product)) {
+      // komplet danych: zapisujemy od razu i przechodzimy do wyboru ilości
+      product.id = uid();
+      upsertProduct(product, { share: true });
+      noteFor = { id: product.id, text: `Zapisano z Open Food Facts${user ? ' i dodano do wspólnych' : ''}. Jeśli coś nie zgadza się z etykietą, użyj „Popraw produkt”.` };
+      if (sheet.open && marker.isConnected) done(product);
+      return;
+    }
+    if (product) note = 'Open Food Facts ma niepełne lub błędne dane tego produktu. Uzupełnij je z etykiety.';
   } catch {
     if (own) {
       if (sheet.open && marker.isConnected) done(own);
@@ -485,14 +510,16 @@ function productForm(done, product, note = '') {
     e.preventDefault();
     const next = { id: product.id || uid(), barcode: product.barcode || '', name: $('#name').value.trim() };
     for (const k of NUTRIENTS) next[k] = parseNumber($(`#${k}`).value);
-    if (!next.name || NUTRIENTS.some(k => Number.isNaN(next[k]))) return $('#err').textContent = 'Uzupełnij nazwę i wszystkie liczby.';
-    if (next.kcal > 900 || next.protein + next.fat + next.carbs > 100.5) return $('#err').textContent = 'Te wartości są niemożliwe na 100 g. Sprawdź etykietę.';
+    if (!next.name) return $('#err').textContent = 'Podaj nazwę.';
+    const problem = nutritionProblem(next);
+    if (problem) return $('#err').textContent = problem;
     const optional = id => parseNumber($(`#${id}`).value) || null;
     Object.assign(next, { serving: optional('serving'), pack: optional('pack') });
     const mname = $('#mname').value.trim();
     if (mname && optional('mgrams')) next.measure = { name: mname, grams: optional('mgrams') };
     else if (mname || optional('mgrams')) return $('#err').textContent = 'Własna miara potrzebuje nazwy i wagi.';
-    upsertProduct(next);
+    // nowy produkt z kodem (np. przepisany z etykiety) od razu trafia do wspólnych
+    upsertProduct(next, { share: !product.id });
     done(next);
   };
 }
@@ -583,6 +610,8 @@ const ingredientsHtml = dish => !dish.recipe ? '' : `<p class="section">Składni
 function amountForm(meal, product, entry, opts = {}) {
   const canSend = user && sync.configured;
   const full = findProduct(product.id) || product;
+  const note = noteFor?.id === product.id ? noteFor.text : '';
+  noteFor = null;
   const picker = amountPicker(product, entry || opts.incoming || lastUse(product.id), amount => {
     // kopia produktu we wpisie: późniejsza edycja produktu nie zmienia historii
     const next = { id: entry?.id || uid(), meal: Number($('#meal').value), ...amount, product: snapshot(product) };
@@ -599,6 +628,7 @@ function amountForm(meal, product, entry, opts = {}) {
   });
   open(`<h2>${esc(product.name)}${entry ? '<small>zmień ilość</small>' : ''}</h2>
     ${opts.incoming ? `<p class="muted">Od: ${esc(opts.incoming.fromName)}. Wybierz, ile zjadłeś(-aś).</p>` : ''}
+    ${note ? `<p class="muted">${esc(note)}</p>` : ''}
     <div class="mealpick"><label for="meal">Posiłek</label><select id="meal">${MEALS.map((m, i) => `<option value="${i}" ${i === meal ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
     ${canSend && !entry && !opts.incoming ? '<label class="check"><input type="checkbox" id="sendToo"> Dodaj to samo drugiej osobie</label>' : ''}
     ${picker.html}<p class="error" id="err"></p>
