@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Kalorie">
-<meta name="theme-color" content="#1f7a4d">
+<meta name="theme-color" content="#c4ee9c">
 <title>Kalorie</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon.png">
@@ -22,9 +22,11 @@
   <div id="week"></div>
 </header>
 <main>
-  <section id="summary" class="card"></section>
+  <div class="cols"><div class="nums"><span></span><span>B</span><span>T</span><span>W</span></div><span class="side"></span></div>
   <div id="meals"></div>
 </main>
+<div id="toast" role="status" hidden></div>
+<nav id="totals" aria-label="Suma dnia"></nav>
 <dialog id="sheet"></dialog>
 <script type="module" src="app.js"></script>
 </body>

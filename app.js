@@ -20,7 +20,9 @@ const r = n => Math.round(n);
 const entries = () => state.days[dayKey(current)] || [];
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
-const amountLabel = e => e.measure ? `${e.measure.qty} × ${esc(e.measure.name)} · ${e.grams} g` : `${e.grams} g`;
+const fmt = n => (Math.round(n * 10) / 10).toLocaleString('pl-PL');
+const amountLabel = e => e.measure ? `${fmt(e.measure.qty)}× ${esc(e.measure.name)} (${fmt(e.grams)} g)` : `${fmt(e.grams)} g`;
+const nums = s => `<div class="nums"><span>${r(s.kcal)} kcal</span><span>${fmt(s.protein)}</span><span>${fmt(s.fat)}</span><span>${fmt(s.carbs)}</span></div>`;
 
 // ---------- widok główny ----------
 function renderWeek() {
@@ -32,12 +34,13 @@ function renderWeek() {
     d.setDate(start.getDate() + i);
     const k = dayKey(d);
     const cls = [k === selected && 'sel', k === todayKey && 'today'].filter(Boolean).join(' ');
-    return `<button data-day="${k}" class="${cls}"><span>${d.toLocaleDateString('pl-PL', { weekday: 'short' }).slice(0, 2)}</span>
-      <b>${d.getDate()}</b><i class="${(state.days[k] || []).length ? 'dot' : ''}"></i></button>`;
+    const label = d.toLocaleDateString('pl-PL', { weekday: 'short' })[0].toUpperCase();
+    return `<button data-day="${k}" class="${cls}" aria-label="${d.toLocaleDateString('pl-PL', { weekday: 'long', day: 'numeric' })}"><span>${label}</span>
+      <b class="${(state.days[k] || []).length ? 'done' : ''}">${d.getDate()}</b></button>`;
   }).join('');
 }
 
-const macroLine = s => `B ${r(s.protein)} · T ${r(s.fat)} · W ${r(s.carbs)}`;
+const TOTALS = [['kcal', 'Kcal', 'kcal'], ['protein', 'Białko', 'g'], ['fat', 'Tł.', 'g'], ['carbs', 'Węgl.', 'g']];
 
 function render() {
   const today = dayKey(new Date()) === dayKey(current);
@@ -46,36 +49,48 @@ function render() {
 
   const sum = totals(entries());
   const g = state.goals;
-  const left = g.kcal - sum.kcal;
-  const C = 2 * Math.PI * 52;
-  const pct = g.kcal ? Math.min(1, sum.kcal / g.kcal) : 0;
-  const bar = k => `<div class="bar"><i class="${sum[k] > g[k] ? 'over' : ''}" style="width:${g[k] ? Math.min(100, sum[k] / g[k] * 100) : 0}%"></i></div>`;
-  $('#summary').innerHTML = `
-    <div class="ring-row">
-      <div class="stat"><b>${r(sum.kcal)}</b><span>Zjedzone</span></div>
-      <svg viewBox="0 0 120 120" class="ring" role="img" aria-label="${r(sum.kcal)} z ${r(g.kcal)} kcal">
-        <circle cx="60" cy="60" r="52" class="track"/>
-        <circle cx="60" cy="60" r="52" class="fill ${left < 0 ? 'over' : ''}" stroke-dasharray="${C * pct} ${C}" transform="rotate(-90 60 60)"/>
-        <text x="60" y="60" class="ring-num">${r(Math.abs(left))}</text>
-        <text x="60" y="80" class="ring-lbl">${left >= 0 ? 'kcal pozostało' : 'kcal ponad cel'}</text>
-      </svg>
-      <div class="stat"><b>${r(g.kcal)}</b><span>Cel</span></div>
-    </div>
-    <div class="macros">${[['protein', 'Białko'], ['fat', 'Tłuszcze'], ['carbs', 'Węglowodany']].map(([k, label]) =>
-      `<div><div class="mlabel">${label}</div>${bar(k)}<div class="muted">${r(sum[k])} / ${r(g[k])} g</div></div>`).join('')}</div>`;
+  $('#totals').innerHTML = `<div class="wrap">${TOTALS.map(([k, label, unit]) => {
+    const over = sum[k] > g[k];
+    return `<div class="tot ${k} ${over ? 'over' : ''}">
+      <div class="bar"><i class="${over ? 'over' : ''}" style="width:${g[k] ? Math.min(100, sum[k] / g[k] * 100) : 0}%"></i></div>
+      ${label} <b>${r(sum[k])}</b><div class="muted">/${r(g[k])} ${unit}</div></div>`;
+  }).join('')}</div>`;
 
   $('#meals').innerHTML = MEALS.map((meal, i) => {
     const list = entries().filter(e => e.meal === i);
-    const t = totals(list);
-    return `<section class="card meal">
-      <div class="meal-head"><div><h2>${meal}</h2>
-        <div class="muted">${r(t.kcal)} kcal${list.length ? ` · ${macroLine(t)}` : ''}</div></div>
-        <button class="plus" data-add="${i}" aria-label="Dodaj do: ${meal}">+</button></div>
-      ${list.map(e => `<button class="item" data-entry="${e.id}">
-        <span>${esc(e.product.name)}<br><span class="muted">${amountLabel(e)}</span></span>
-        <span class="kcal">${r(portion(e.product, e.grams).kcal)} kcal</span></button>`).join('')}
+    return `<section class="meal">
+      <div class="meal-head"><div class="grow"><h2>${meal}</h2>${nums(totals(list))}</div>
+        <div class="side"><button class="plus" data-add="${i}" aria-label="Dodaj do: ${meal}">+</button></div></div>
+      ${list.map(e => `<div class="entry"><button class="entry-main" data-entry="${e.id}">
+        <span class="name">${esc(e.product.name)}</span><span class="amt">${amountLabel(e)}</span>${nums(portion(e.product, e.grams))}</button>
+        <button class="del" data-del="${e.id}" aria-label="Usuń: ${esc(e.product.name)}">✕</button></div>`).join('')}
     </section>`;
   }).join('');
+}
+
+function toast(text, undo) {
+  const t = $('#toast');
+  t.innerHTML = `<span>${esc(text)}</span><button type="button">Cofnij</button>`;
+  t.hidden = false;
+  clearTimeout(toast.timer);
+  t.querySelector('button').onclick = () => { t.hidden = true; undo(); };
+  toast.timer = setTimeout(() => { t.hidden = true; }, 5000);
+}
+
+function removeEntry(id) {
+  const key = dayKey(current);
+  const list = entries();
+  const index = list.findIndex(e => e.id === id);
+  if (index < 0) return;
+  const [entry] = list.splice(index, 1);
+  state.days[key] = list;
+  save();
+  render();
+  toast(`Usunięto: ${entry.product.name}`, () => {
+    (state.days[key] ||= []).splice(index, 0, entry);
+    save();
+    render();
+  });
 }
 
 // ---------- okno dialogowe ----------
@@ -446,6 +461,8 @@ function settings() {
 $('#meals').onclick = e => {
   const add = e.target.closest('[data-add]');
   if (add) return addMenu(Number(add.dataset.add));
+  const del = e.target.closest('[data-del]');
+  if (del) return removeEntry(del.dataset.del);
   const item = e.target.closest('[data-entry]');
   if (item) {
     const entry = entries().find(x => x.id === item.dataset.entry);
