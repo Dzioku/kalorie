@@ -480,5 +480,10 @@ $('#dayLabel').onclick = () => { current = new Date(); render(); };
 $('#openSettings').onclick = settings;
 
 navigator.storage?.persist?.();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+if ('serviceWorker' in navigator) {
+  // po aktualizacji przeładuj raz, żeby wszystkie pliki były z tej samej wersji
+  const updating = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (updating) location.reload(); });
+  navigator.serviceWorker.register('sw.js');
+}
 render();

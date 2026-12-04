@@ -1,17 +1,29 @@
 // Najpierw sieć (żeby aktualizacje docierały), a bez zasięgu — z pamięci podręcznej.
-const CACHE = 'kalorie-v1';
+// Pliki aplikacji zawsze sprawdzamy na serwerze ('no-cache'), żeby nie mieszać starego i nowego kodu.
+const CACHE = 'kalorie-v2';
 const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'logic.js', 'manifest.webmanifest', 'icon.png'];
 
-self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))));
+self.addEventListener('install', e => {
+  self.skipWaiting();
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'no-cache' })))));
+});
+
+self.addEventListener('activate', e => e.waitUntil(
+  caches.keys()
+    .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+    .then(() => self.clients.claim())
+));
 
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
-  const cacheable = url.origin === location.origin || url.hostname === 'cdn.jsdelivr.net' || url.hostname === 'fastly.jsdelivr.net';
-  if (e.request.method !== 'GET' || !cacheable) return;
+  const own = url.origin === location.origin;
+  const cdn = url.hostname === 'cdn.jsdelivr.net' || url.hostname === 'fastly.jsdelivr.net';
+  if (e.request.method !== 'GET' || !(own || cdn)) return;
+  const request = own ? fetch(url.href, { cache: 'no-cache', credentials: 'same-origin' }) : fetch(e.request);
   e.respondWith(
-    fetch(e.request).then(res => {
+    request.then(res => {
       if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); }
       return res;
-    }).catch(() => caches.match(e.request))
+    }).catch(() => caches.match(e.request, { ignoreSearch: true }))
   );
 });
